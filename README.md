@@ -14,6 +14,13 @@ Bluetooth no sirve: el HomePod no acepta audio por Bluetooth. La vía es AirPlay
 
 Latencia esperada: 1 a 2 segundos. AirPlay tiene un buffer inherente. Es adecuado para música, pero no para video sin compensar el desfase.
 
+## Alcance
+
+Pensado para **música y pistas de fondo** en el HomePod. No sirve para:
+
+- **Películas:** el audio llega al HomePod con 1 a 2 s de retardo, y la imagen sale en la pantalla al instante. Usa el audio de la laptop para video.
+- **Batería electrónica o instrumentos en vivo:** el retardo impide tocar. Monitorea directo desde el módulo, unos audífonos o una interfaz USB.
+
 ## Requisitos
 
 - Windows 10 u 11
@@ -49,6 +56,15 @@ Ctrl+C detiene la transmisión.
 - `homepod_bridge.py`: el programa completo.
 - `requirements.txt`: dependencias.
 - `credentials.json`: se genera al emparejar. **No lo subas a git** (ya está en `.gitignore`).
+
+## Pruebas
+
+```powershell
+pip install pytest
+pytest
+```
+
+Las pruebas cubren la cabecera WAV y la cola de audio. No prueban captura ni AirPlay, que requieren Windows y un HomePod.
 
 ## Pendiente de validar
 
