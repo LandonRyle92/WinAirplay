@@ -11,8 +11,8 @@ Flujo:
 
 Uso:
   python homepod_bridge.py scan
-  python homepod_bridge.py pair  --name "Sala"     # una sola vez, pide PIN
   python homepod_bridge.py run   --name "Sala"     # transmite el audio
+  python homepod_bridge.py pair  --name "Sala"     # opcional: solo si el equipo pide PIN
 
 Estado: prototipo sin probar contra hardware real. Ver README.md.
 """
@@ -181,11 +181,26 @@ async def cmd_pair(name: str) -> None:
     print(f"Emparejado con '{dev.name}'. Credenciales en {CREDS_FILE.name}")
 
 
+def load_credentials(name: str, path: Path = CREDS_FILE) -> str | None:
+    """Credenciales guardadas para `name`, o None si no hay.
+
+    El HomePod no tiene pantalla y casi siempre acepta AirPlay sin PIN,
+    así que emparejar es opcional.
+    """
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if str(data.get("name", "")).lower() != name.lower():
+        return None
+    return data.get("credentials")
+
+
 async def stream_to_homepod(name: str, url: str, stop: asyncio.Event) -> None:
     loop = asyncio.get_running_loop()
     dev = await find_device(name)
-    creds = json.loads(CREDS_FILE.read_text(encoding="utf-8"))["credentials"]
-    dev.config.set_credentials(Protocol.AirPlay, creds)
+    creds = load_credentials(dev.name)
+    if creds:
+        dev.config.set_credentials(Protocol.AirPlay, creds)
 
     atv = await pyatv.connect(dev.config, loop)
     try:
@@ -197,9 +212,6 @@ async def stream_to_homepod(name: str, url: str, stop: asyncio.Event) -> None:
 
 
 async def cmd_run(name: str, port: int) -> None:
-    if not CREDS_FILE.exists():
-        raise SystemExit("Falta emparejar primero: python homepod_bridge.py pair --name ...")
-
     source = LiveSource()
     info: dict = {}
     stop = threading.Event()
@@ -229,7 +241,7 @@ def main() -> None:
 
     sub.add_parser("scan", help="Listar HomePods/AirPlay en la red")
 
-    p_pair = sub.add_parser("pair", help="Emparejar un dispositivo (una vez)")
+    p_pair = sub.add_parser("pair", help="Emparejar (opcional; solo si el equipo pide PIN)")
     p_pair.add_argument("--name", required=True)
 
     p_run = sub.add_parser("run", help="Transmitir el audio del sistema")
