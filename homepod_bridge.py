@@ -150,9 +150,9 @@ def start_http_server(source: LiveSource, info: dict, port: int) -> HTTPServer:
 # 3. AirPlay con pyatv
 # ---------------------------------------------------------------------------
 
-async def find_device(name: str):
+async def find_device(name: str, protocol=None):
     loop = asyncio.get_running_loop()
-    devices = await pyatv.scan(loop, timeout=5)
+    devices = await pyatv.scan(loop, timeout=5, protocol=protocol)
     for dev in devices:
         if dev.name.lower() == name.lower():
             return dev
@@ -169,7 +169,7 @@ async def cmd_scan() -> None:
 async def cmd_pair(name: str) -> None:
     loop = asyncio.get_running_loop()
     dev = await find_device(name)
-    pairing = await pyatv.pair(dev.config, Protocol.AirPlay, loop)
+    pairing = await pyatv.pair(dev, Protocol.AirPlay, loop)
     await pairing.begin()
     pairing.pin(input("PIN que muestra el dispositivo: ").strip())
     await pairing.finish()
@@ -197,12 +197,14 @@ def load_credentials(name: str, path: Path = CREDS_FILE) -> str | None:
 
 async def stream_to_homepod(name: str, url: str, stop: asyncio.Event) -> None:
     loop = asyncio.get_running_loop()
-    dev = await find_device(name)
+    # Solo RAOP (audio). Con el servicio AirPlay completo, pyatv intenta abrir
+    # un canal de control remoto que el HomePod rechaza si no hay emparejamiento.
+    dev = await find_device(name, protocol=Protocol.RAOP)
     creds = load_credentials(dev.name)
     if creds:
-        dev.config.set_credentials(Protocol.AirPlay, creds)
+        dev.set_credentials(Protocol.RAOP, creds)
 
-    atv = await pyatv.connect(dev.config, loop)
+    atv = await pyatv.connect(dev, loop)
     try:
         print(f"[airplay] transmitiendo a '{name}'. Ctrl+C para detener.")
         # stream_file acepta URL: pyatv usa ffmpeg para leerla y codificarla.
