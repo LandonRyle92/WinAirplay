@@ -2,13 +2,13 @@
 
 Envía el audio de tu PC con Windows a un HomePod por AirPlay sobre Wi-Fi, sin anuncios ni licencias.
 
-> **Estado: prototipo.** El código no se ha probado contra un HomePod real. La captura de audio y la conexión AirPlay con `pyatv` son las partes a validar.
+> **Estado:** probado y funcionando con un HomePod real (dic. 2026). Retraso de ~1.5 s, propio de AirPlay.
 
 ## Cómo funciona
 
 1. **Captura** el audio de salida del sistema con WASAPI loopback (PyAudioWPatch).
-2. **Expone** ese audio en `http://127.0.0.1:8765/stream.wav` como WAV sin fin.
-3. **Transmite** ese stream al HomePod con [pyatv](https://github.com/postlund/pyatv), que maneja AirPlay.
+2. **Convierte** el audio a 44.1 kHz estéreo y se lo pasa directo a [pyatv](https://github.com/postlund/pyatv) como fuente en vivo.
+3. **Transmite** por RAOP (el audio de AirPlay) al HomePod, sin emparejar ni PIN.
 
 Bluetooth no sirve: el HomePod no acepta audio por Bluetooth. La vía es AirPlay por Wi-Fi.
 
@@ -25,7 +25,6 @@ Pensado para **música y pistas de fondo** en el HomePod. No sirve para:
 
 - Windows 10 u 11
 - Python 3.10 o superior
-- **ffmpeg** en el PATH (pyatv lo usa para codificar). Descarga: https://ffmpeg.org/download.html
 - PC y HomePod en la misma red Wi-Fi
 
 ## Instalación

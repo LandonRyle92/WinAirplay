@@ -38,3 +38,71 @@ def test_credentials_are_optional(tmp_path):
     path.write_text('{"name": "Sala", "credentials": "abc"}', encoding="utf-8")
     assert load_credentials("sala", path) == "abc"
     assert load_credentials("Cocina", path) is None
+
+
+def test_live_audio_source_resamples_and_never_returns_empty():
+    import asyncio
+    import math
+    import array
+    from homepod_bridge import make_live_audio_source
+
+    src = LiveSource(maxsize=1000)
+    info = {"rate": 48000, "channels": 2}
+    cls0 = make_live_audio_source(src, info)
+    live = cls0(44100, 2, 2)
+    asyncio.run(live.readframes(352))  # primera lectura: descarta lo acumulado al conectar
+    tone = array.array("h")
+    for i in range(48000):  # 1 s a 48 kHz
+        v = int(8000 * math.sin(2 * math.pi * 440 * i / 48000))
+        tone.extend((v, v))
+    data = tone.tobytes()
+    for i in range(0, len(data), 4096):
+        src.push(data[i:i + 4096])
+
+    async def read_all():
+        out = b""
+        for _ in range(int(44100 / 352)):  # ~1 s de paquetes RAOP
+            chunk = await live.readframes(352)
+            assert len(chunk) == 352 * 4
+            out += chunk
+        return out
+
+    out = asyncio.run(read_all())
+    samples = array.array("h", out)
+    samples.byteswap()  # pyatv entrega big-endian
+    assert max(samples) > 7000  # llegó el tono, no solo silencio
+    # Sin audio en cola: silencio del tamaño pedido, nunca vacío
+    asyncio.run(live.readframes(352))  # resto de audio que quedaba
+    assert asyncio.run(live.readframes(352)) == b"\x00" * (352 * 4)
+
+
+def test_open_source_patch_point_exists():
+    import pyatv.protocols.raop as raop
+    assert callable(raop.open_source)
+
+
+def test_live_audio_matches_pyatv_byte_order():
+    import asyncio
+    from homepod_bridge import make_live_audio_source
+    from pyatv.protocols.raop.audio_source import _to_audio_samples
+
+    src = LiveSource()
+    pcm = bytes([1, 2, 3, 4]) * 352
+    live = make_live_audio_source(src, {"rate": 44100, "channels": 2})(44100, 2, 2)
+    asyncio.run(live.readframes(352))
+    src.push(pcm)
+    assert asyncio.run(live.readframes(352)) == _to_audio_samples(pcm)
+
+
+def test_live_audio_drops_backlog_to_keep_latency_low():
+    import asyncio
+    from homepod_bridge import make_live_audio_source
+
+    src = LiveSource(maxsize=1000)
+    live = make_live_audio_source(src, {"rate": 44100, "channels": 2})(44100, 2, 2)
+    asyncio.run(live.readframes(352))
+    for _ in range(200):  # ~4.6 s de audio atrasado
+        src.push(b"\x01\x00" * 2048)
+    asyncio.run(live.readframes(352))
+    assert src.pop(timeout=0) is None  # nada esperando en la cola
+    assert len(live._buf) <= live._max  # se quedó solo con ~150 ms
