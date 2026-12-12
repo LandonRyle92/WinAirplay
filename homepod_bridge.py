@@ -98,6 +98,126 @@ def capture_loop(source: LiveSource, stop: threading.Event, info: dict) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 1b. Fuente de audio en vivo para pyatv (sin HTTP ni archivos)
+# ---------------------------------------------------------------------------
+
+try:
+    import audioop  # Python <= 3.12: remuestreo en C
+except ImportError:  # pragma: no cover - Python 3.13+
+    audioop = None
+
+
+def to_stereo16(data: bytes, channels: int) -> bytes:
+    """PCM int16 de N canales -> estéreo int16."""
+    if channels == 2:
+        return data
+    import array
+    a = array.array("h", data)
+    if channels == 1:
+        out = array.array("h", (v for v in a for _ in (0, 1)))
+    else:  # más de 2 canales: conservar los dos primeros
+        out = array.array("h")
+        for i in range(0, len(a) - channels + 1, channels):
+            out.append(a[i]); out.append(a[i + 1])
+    return out.tobytes()
+
+
+class Resampler:
+    """Convierte PCM estéreo int16 de `in_rate` a `out_rate`."""
+
+    def __init__(self, in_rate: int, out_rate: int):
+        self.in_rate, self.out_rate = in_rate, out_rate
+        self._state = None
+        self._pos = 0.0
+        self._last = (0, 0)
+
+    def convert(self, data: bytes) -> bytes:
+        if self.in_rate == self.out_rate or not data:
+            return data
+        if audioop is not None:
+            out, self._state = audioop.ratecv(data, 2, 2, self.in_rate, self.out_rate, self._state)
+            return out
+        import array  # respaldo en Python puro (interpolación lineal)
+        a = array.array("h", data)
+        n = len(a) // 2
+        step = self.in_rate / self.out_rate
+        out = array.array("h")
+        pos = self._pos
+        prev_l, prev_r = self._last
+        while pos < n:
+            i = int(pos); f = pos - i
+            l0, r0 = (prev_l, prev_r) if i == 0 else (a[2 * i - 2], a[2 * i - 1])
+            l1, r1 = a[2 * i], a[2 * i + 1]
+            out.append(int(l0 + (l1 - l0) * f)); out.append(int(r0 + (r1 - r0) * f))
+            pos += step
+        self._pos = pos - n
+        self._last = (a[-2], a[-1])
+        return out.tobytes()
+
+
+def make_live_audio_source(source: LiveSource, info: dict):
+    """AudioSource de pyatv que lee de la captura en vivo.
+
+    Nunca devuelve vacío: si falta audio entrega silencio, porque pyatv
+    interpreta "sin datos" como fin de la canción y corta la transmisión.
+    """
+    from pyatv.interface import MediaMetadata
+    from pyatv.protocols.raop.audio_source import AudioSource, _to_audio_samples
+
+    class LiveAudioSource(AudioSource):
+        def __init__(self, sample_rate: int, channels: int, sample_size: int):
+            self._rate, self._channels, self._size = sample_rate, channels, sample_size
+            self._resampler = Resampler(info["rate"], sample_rate)
+            self._buf = bytearray()
+            # Tope de ~150 ms: si se junta más audio, se tira lo viejo para no
+            # sumar retraso al buffer que AirPlay ya tiene (~1.5 s).
+            self._max = int(sample_rate * 4 * 0.15)
+            self._started = False
+
+        async def readframes(self, nframes: int) -> bytes:
+            need = nframes * self._channels * self._size
+            if not self._started:
+                # Al conectar se juntó audio de varios segundos: descartarlo
+                # para empezar con lo que suena ahora.
+                while source.pop(timeout=0) is not None:
+                    pass
+                self._started = True
+            while True:  # vaciar todo lo que haya en la cola de captura
+                chunk = source.pop(timeout=0)
+                if chunk is None:
+                    break
+                self._buf += self._resampler.convert(to_stereo16(chunk, info["channels"]))
+            if len(self._buf) > self._max + need:  # vamos atrás: tirar lo viejo
+                del self._buf[: len(self._buf) - need - self._max // 2]
+            out = bytes(self._buf[:need])
+            del self._buf[:need]
+            out += b"\x00" * (need - len(out))
+            # pyatv cambia el orden de bytes antes de enviar; sin esto se oye estática
+            return _to_audio_samples(out)
+
+        async def get_metadata(self) -> MediaMetadata:
+            return MediaMetadata(title="Audio de la PC", artist="WinAirplay")
+
+        @property
+        def sample_rate(self) -> int:
+            return self._rate
+
+        @property
+        def channels(self) -> int:
+            return self._channels
+
+        @property
+        def sample_size(self) -> int:
+            return self._size
+
+        @property
+        def duration(self) -> int:
+            return 0
+
+    return LiveAudioSource
+
+
+# ---------------------------------------------------------------------------
 # 2. Servidor HTTP local que entrega un WAV "infinito"
 # ---------------------------------------------------------------------------
 
@@ -195,7 +315,10 @@ def load_credentials(name: str, path: Path = CREDS_FILE) -> str | None:
     return data.get("credentials")
 
 
-async def stream_to_homepod(name: str, url: str, stop: asyncio.Event) -> None:
+async def stream_to_homepod(name: str, source: LiveSource, info: dict) -> None:
+    import pyatv.protocols.raop as raop
+    from pyatv.interface import MediaMetadata
+
     loop = asyncio.get_running_loop()
     # Solo RAOP (audio). Con el servicio AirPlay completo, pyatv intenta abrir
     # un canal de control remoto que el HomePod rechaza si no hay emparejamiento.
@@ -204,12 +327,21 @@ async def stream_to_homepod(name: str, url: str, stop: asyncio.Event) -> None:
     if creds:
         dev.set_credentials(Protocol.RAOP, creds)
 
+    # pyatv no sabe leer un stream en vivo sin fin (bloquea buscando el final),
+    # así que le damos nuestra propia fuente de audio.
+    live_cls = make_live_audio_source(source, info)
+    original_open = raop.open_source
+
+    async def open_live(_file, sample_rate, channels, sample_size):
+        return live_cls(sample_rate, channels, sample_size)
+
+    raop.open_source = open_live
     atv = await pyatv.connect(dev, loop)
     try:
         print(f"[airplay] transmitiendo a '{name}'. Ctrl+C para detener.")
-        # stream_file acepta URL: pyatv usa ffmpeg para leerla y codificarla.
-        await atv.stream.stream_file(url)
+        await atv.stream.stream_file("live", metadata=MediaMetadata(title="Audio de la PC"))
     finally:
+        raop.open_source = original_open
         atv.close()
 
 
@@ -228,13 +360,10 @@ async def cmd_run(name: str, port: int) -> None:
     else:
         raise SystemExit("No se pudo iniciar la captura de audio.")
 
-    server = start_http_server(source, info, port)
-    url = f"http://127.0.0.1:{port}/stream.wav"
     try:
-        await stream_to_homepod(name, url, asyncio.Event())
+        await stream_to_homepod(name, source, info)
     finally:
         stop.set()
-        server.shutdown()
 
 
 def main() -> None:
