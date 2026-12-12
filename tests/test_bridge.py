@@ -106,3 +106,19 @@ def test_live_audio_drops_backlog_to_keep_latency_low():
     asyncio.run(live.readframes(352))
     assert src.pop(timeout=0) is None  # nada esperando en la cola
     assert len(live._buf) <= live._max  # se quedó solo con ~150 ms
+
+
+def test_set_airplay_latency_overrides_and_restores():
+    from pyatv.protocols.raop.protocols import StreamContext
+    import homepod_bridge as hb
+
+    restore = hb.set_airplay_latency(500)
+    try:
+        ctx = StreamContext()
+        ctx.reset()
+        assert ctx.latency == 22050  # 500 ms a 44.1 kHz
+    finally:
+        restore()
+    ctx = StreamContext()
+    ctx.reset()
+    assert ctx.latency == 22050 + 44100  # valor original de pyatv
