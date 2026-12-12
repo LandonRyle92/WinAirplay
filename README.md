@@ -74,3 +74,13 @@ Las pruebas cubren la cabecera WAV y la cola de audio. No prueban captura ni Air
 ## Aviso
 
 Es un proyecto personal para uso propio. Usa pyatv, una librería de código abierto. No está afiliado a Apple.
+
+## Retardo (latencia)
+
+AirPlay siempre guarda audio por adelantado; no se puede llegar a 0. pyatv declara 1500 ms por defecto. Este programa pide 500 ms y se puede ajustar:
+
+```powershell
+python homepod_bridge.py run --name "Nombre de tu HomePod" --latency-ms 500
+```
+
+Prueba 500, luego 350 y 250. Si se oyen cortes, sube el valor. `--latency-ms 1500` vuelve al comportamiento original.

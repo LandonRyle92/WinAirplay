@@ -315,7 +315,34 @@ def load_credentials(name: str, path: Path = CREDS_FILE) -> str | None:
     return data.get("credentials")
 
 
-async def stream_to_homepod(name: str, source: LiveSource, info: dict) -> None:
+DEFAULT_LATENCY_MS = 500     # pyatv usa 1500 por defecto
+MIN_LATENCY_MS = 250         # mínimo que pyatv anuncia al HomePod (11025 muestras)
+
+
+def set_airplay_latency(ms: int):
+    """Cambia el retardo que pyatv le declara al HomePod (por defecto 1.5 s).
+
+    pyatv lo fija en StreamContext.reset() justo antes de transmitir, así que
+    se envuelve ese método. Devuelve una función que deshace el cambio.
+    """
+    from pyatv.protocols.raop.protocols import StreamContext
+
+    original = StreamContext.reset
+
+    def reset(self):
+        original(self)
+        self.latency = int(self.sample_rate * ms / 1000)
+
+    StreamContext.reset = reset
+
+    def restore():
+        StreamContext.reset = original
+
+    return restore
+
+
+async def stream_to_homepod(name: str, source: LiveSource, info: dict,
+                            latency_ms: int = DEFAULT_LATENCY_MS) -> None:
     import pyatv.protocols.raop as raop
     from pyatv.interface import MediaMetadata
 
@@ -336,16 +363,18 @@ async def stream_to_homepod(name: str, source: LiveSource, info: dict) -> None:
         return live_cls(sample_rate, channels, sample_size)
 
     raop.open_source = open_live
+    restore_latency = set_airplay_latency(latency_ms)
     atv = await pyatv.connect(dev, loop)
     try:
-        print(f"[airplay] transmitiendo a '{name}'. Ctrl+C para detener.")
+        print(f"[airplay] transmitiendo a '{name}' con retardo de {latency_ms} ms. Ctrl+C para detener.")
         await atv.stream.stream_file("live", metadata=MediaMetadata(title="Audio de la PC"))
     finally:
         raop.open_source = original_open
+        restore_latency()
         atv.close()
 
 
-async def cmd_run(name: str, port: int) -> None:
+async def cmd_run(name: str, port: int, latency_ms: int = DEFAULT_LATENCY_MS) -> None:
     source = LiveSource()
     info: dict = {}
     stop = threading.Event()
@@ -361,7 +390,7 @@ async def cmd_run(name: str, port: int) -> None:
         raise SystemExit("No se pudo iniciar la captura de audio.")
 
     try:
-        await stream_to_homepod(name, source, info)
+        await stream_to_homepod(name, source, info, latency_ms)
     finally:
         stop.set()
 
@@ -378,6 +407,11 @@ def main() -> None:
     p_run = sub.add_parser("run", help="Transmitir el audio del sistema")
     p_run.add_argument("--name", required=True)
     p_run.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p_run.add_argument(
+        "--latency-ms", type=int, default=DEFAULT_LATENCY_MS,
+        help=f"Retardo de AirPlay en ms (por defecto {DEFAULT_LATENCY_MS}; "
+             f"mínimo anunciado {MIN_LATENCY_MS}; 1500 = valor original de pyatv)",
+    )
 
     args = parser.parse_args()
     if args.cmd == "scan":
@@ -386,7 +420,10 @@ def main() -> None:
         asyncio.run(cmd_pair(args.name))
     elif args.cmd == "run":
         try:
-            asyncio.run(cmd_run(args.name, args.port))
+            if args.latency_ms < MIN_LATENCY_MS:
+                print(f"Aviso: {args.latency_ms} ms está por debajo del mínimo anunciado "
+                      f"({MIN_LATENCY_MS} ms); el HomePod puede cortar o ignorarlo.")
+            asyncio.run(cmd_run(args.name, args.port, args.latency_ms))
         except KeyboardInterrupt:
             print("\nDetenido.")
 
