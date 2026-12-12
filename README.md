@@ -42,11 +42,11 @@ pip install -r requirements.txt
 # 1. Ver los HomePods en la red
 python homepod_bridge.py scan
 
-# 2. Emparejar (una sola vez). Pedirá el PIN que muestra el HomePod.
-python homepod_bridge.py pair --name "Nombre de tu HomePod"
-
-# 3. Transmitir el audio del sistema
+# 2. Transmitir el audio del sistema
 python homepod_bridge.py run --name "Nombre de tu HomePod"
+
+# Opcional: emparejar solo si el equipo pide un PIN (el HomePod casi nunca lo pide)
+python homepod_bridge.py pair --name "Nombre de tu HomePod"
 ```
 
 Ctrl+C detiene la transmisión.
@@ -55,7 +55,7 @@ Ctrl+C detiene la transmisión.
 
 - `homepod_bridge.py`: el programa completo.
 - `requirements.txt`: dependencias.
-- `credentials.json`: se genera al emparejar. **No lo subas a git** (ya está en `.gitignore`).
+- `credentials.json`: se genera solo si emparejas (opcional). **No lo subas a git** (ya está en `.gitignore`).
 
 ## Pruebas
 

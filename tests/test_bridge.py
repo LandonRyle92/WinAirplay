@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from homepod_bridge import LiveSource, wav_header  # noqa: E402
+from homepod_bridge import LiveSource, load_credentials, wav_header  # noqa: E402
 
 
 def test_wav_header_is_44_bytes_and_stereo_16bit():
@@ -30,3 +30,11 @@ def test_live_source_drops_oldest_when_full():
     assert src.pop(0.1) == b"\x02"
     assert src.pop(0.1) == b"\x03"
     assert src.pop(0.05) is None
+
+
+def test_credentials_are_optional(tmp_path):
+    path = tmp_path / "credentials.json"
+    assert load_credentials("Sala", path) is None
+    path.write_text('{"name": "Sala", "credentials": "abc"}', encoding="utf-8")
+    assert load_credentials("sala", path) == "abc"
+    assert load_credentials("Cocina", path) is None
